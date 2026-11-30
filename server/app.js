@@ -436,6 +436,7 @@ export function createApiHandler(db = new SheetDatabase()) {
       refreshedFed.tasks,
       refreshedFed.instances,
       todayStr,
+      household.timezone || 'UTC',
     );
 
     // Materialize or update urgency on active weather-triggered instances

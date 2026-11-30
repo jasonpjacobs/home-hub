@@ -8,6 +8,7 @@ import {
   Repeat,
   Search,
 } from 'lucide-react';
+import { getCompletedDateStr, getEffectiveTimezone } from '../dateUtils';
 import type { DashboardData, Task, TaskInstance } from '../types';
 import type { DetailTarget } from './TaskDetailModal';
 
@@ -45,13 +46,15 @@ function formatDateHeading(dateStr: string, todayStr: string) {
   return formatted;
 }
 
-function formatTime(iso: string) {
+function formatTime(iso: string, timezone?: string, triggerSource?: string) {
   if (!iso || !iso.includes('T')) return '';
+  if (triggerSource === 'ad_hoc' && iso.endsWith('T12:00:00.000Z')) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
   return new Intl.DateTimeFormat('en-US', {
     hour: 'numeric',
     minute: '2-digit',
+    timeZone: getEffectiveTimezone(timezone),
   }).format(dt);
 }
 
@@ -90,6 +93,8 @@ export function ActivityLogView({ data, onOpenDetail, onEditAdHoc, onEditTask }:
     return '';
   }, [range, data.todayStr]);
 
+  const tz = data.household.timezone;
+
   const completedEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
     return data.instances
@@ -97,7 +102,7 @@ export function ActivityLogView({ data, onOpenDetail, onEditAdHoc, onEditTask }:
         if (inst.status !== 'completed') return false;
         if (!includePrivate && inst.visibility === 'private') return false;
 
-        const completedDate = (inst.completedAt || inst.dueDate || data.todayStr).slice(0, 10);
+        const completedDate = getCompletedDateStr(inst, tz, data.todayStr);
         if (minDateStr && completedDate < minDateStr) return false;
 
         const kind = classifyKind(inst, taskMap);
@@ -114,7 +119,7 @@ export function ActivityLogView({ data, onOpenDetail, onEditAdHoc, onEditTask }:
         return true;
       })
       .map((inst) => {
-        const completedDate = (inst.completedAt || inst.dueDate || data.todayStr).slice(0, 10);
+        const completedDate = getCompletedDateStr(inst, tz, data.todayStr);
         const sortTs = inst.completedAt || `${completedDate}T12:00:00.000Z`;
         // Resolve which member column gets credit (prefer completedBy name match, fallback to assigneeId)
         const byCompletedName = inst.completedBy
@@ -128,6 +133,7 @@ export function ActivityLogView({ data, onOpenDetail, onEditAdHoc, onEditTask }:
   }, [
     data.instances,
     data.todayStr,
+    tz,
     includePrivate,
     minDateStr,
     kindFilter,
@@ -321,7 +327,7 @@ export function ActivityLogView({ data, onOpenDetail, onEditAdHoc, onEditTask }:
                       ) : (
                         colEntries.map(({ inst, kind }) => {
                           const proj = inst.projectId ? projectMap.get(inst.projectId) : null;
-                          const timeStr = formatTime(inst.completedAt);
+                          const timeStr = formatTime(inst.completedAt, tz, inst.triggerSource);
                           return (
                             <div
                               key={inst.id}

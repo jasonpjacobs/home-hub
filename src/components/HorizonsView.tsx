@@ -14,6 +14,7 @@ import {
   SkipForward,
   Trash2,
 } from 'lucide-react';
+import { getCompletedDateStr } from '../dateUtils';
 import type { DashboardData, Task, TaskInstance } from '../types';
 import { DeferMenu } from './DeferMenu';
 import {
@@ -277,7 +278,7 @@ export function HorizonsView({
         (inst.status === 'pending' || inst.status === 'started') && end < data.todayStr;
 
       if (horizon === 'history') {
-        const doneDate = (inst.completedAt || inst.dueDate || data.todayStr).slice(0, 10);
+        const doneDate = getCompletedDateStr(inst, data.household.timezone, data.todayStr);
         if (doneDate === data.todayStr || doneDate === addDaysStr(data.todayStr, -1)) {
           addToGroup(
             `hday_${doneDate}`,
@@ -375,7 +376,7 @@ export function HorizonsView({
       groups.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
     }
     return groups;
-  }, [items, horizon, data.todayStr]);
+  }, [items, horizon, data.todayStr, data.household.timezone]);
 
   return (
     <div>

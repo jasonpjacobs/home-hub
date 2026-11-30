@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getDateStrInTimezone } from '../dateUtils';
 import type {
   DashboardData,
   Member,
@@ -1727,8 +1728,12 @@ curl -H "Authorization: Bearer hh_live_YOUR_KEY" \\
 
                 <div className="form-grid" style={{ gap: 12 }}>
                   {adminOverview.households.map((h) => {
-                    const createdLabel = h.createdAt ? h.createdAt.slice(0, 10) : '—';
-                    const activeLabel = h.lastActivityAt ? h.lastActivityAt.slice(0, 10) : '—';
+                    const createdLabel = h.createdAt
+                      ? getDateStrInTimezone(h.createdAt, data.household.timezone)
+                      : '—';
+                    const activeLabel = h.lastActivityAt
+                      ? getDateStrInTimezone(h.lastActivityAt, data.household.timezone)
+                      : '—';
                     return (
                       <div key={h.id} className="admin-hh-card">
                         <div className="admin-hh-header">

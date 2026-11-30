@@ -1,4 +1,4 @@
-import { addDays, diffDays } from './taskEngine.js';
+import { addDays, diffDays, getDateStrInTimezone } from './taskEngine.js';
 
 const weatherCache = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -254,7 +254,7 @@ export function matchWeatherTrigger(trigger, days) {
  * Evaluate all weather-dependent tasks against the 10-day forecast.
  * Respects task weatherCooldownDays so completed weather tasks don't immediately re-trigger.
  */
-export function evaluateWeatherAlerts(forecastDays, tasks, instances, todayStr) {
+export function evaluateWeatherAlerts(forecastDays, tasks, instances, todayStr, timezone = 'UTC') {
   const alerts = [];
   for (const task of tasks) {
     if (task.active === false) continue;
@@ -269,7 +269,7 @@ export function evaluateWeatherAlerts(forecastDays, tasks, instances, todayStr) 
         inst.taskId === task.id &&
         inst.status === 'completed' &&
         inst.completedAt &&
-        diffDays(todayStr, inst.completedAt.slice(0, 10)) < cooldownDays,
+        diffDays(todayStr, getDateStrInTimezone(inst.completedAt, timezone)) < cooldownDays,
     );
     if (recentlyCompleted) continue;
 

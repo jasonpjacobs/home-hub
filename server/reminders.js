@@ -1,5 +1,5 @@
 import { makeId } from './schema.js';
-import { addDays, isMemberEligibleForInstance, isOpenStatus } from './taskEngine.js';
+import { addDays, getDateStrInTimezone, isMemberEligibleForInstance, isOpenStatus } from './taskEngine.js';
 
 export async function deliverExternalNotification(notification, env = process.env, { priority = 'default' } = {}) {
   let channel = 'in_app';
@@ -266,7 +266,7 @@ export function buildOverdueAlertNotifications({
       (n) =>
         n.memberId === memberId &&
         n.type === 'overdue_alert' &&
-        String(n.createdAt || '').startsWith(todayStr),
+        getDateStrInTimezone(n.createdAt, household.timezone || 'UTC') === todayStr,
     );
     if (alreadySentToday) continue;
 

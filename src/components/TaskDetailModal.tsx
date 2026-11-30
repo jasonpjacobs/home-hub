@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getCompletedDateStr } from '../dateUtils';
 import type { DashboardData, Task, TaskInstance } from '../types';
 import { CalendarDatePicker } from './CalendarDatePicker';
 import { buildCategoryOptions } from './TaskModal';
@@ -521,7 +522,8 @@ export function TaskDetailModal({
                 <CheckCircle2 size={12} /> Completed
               </span>
               <span className="task-detail-meta-value">
-                {resolvedInstance.completedBy || 'Member'} · {resolvedInstance.completedAt.slice(0, 10)}
+                {resolvedInstance.completedBy || 'Member'} ·{' '}
+                {getCompletedDateStr(resolvedInstance, data.household.timezone)}
               </span>
             </div>
           ) : resolvedInstance?.reason ? (
@@ -873,7 +875,8 @@ export function TaskDetailModal({
                     <div key={h.id} className="task-detail-subitem done" style={{ cursor: 'default' }}>
                       <CheckCircle2 size={14} style={{ color: 'var(--primary)' }} />
                       <span style={{ flex: 1 }}>
-                        {h.completedBy || 'Member'} · {(h.completedAt || h.dueDate).slice(0, 10)}
+                        {h.completedBy || 'Member'} ·{' '}
+                        {getCompletedDateStr(h, data.household.timezone)}
                       </span>
                       {h.notes && <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{h.notes}</span>}
                     </div>

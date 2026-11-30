@@ -1,3 +1,4 @@
+import { getCompletedDateStr, getDateStrInTimezone } from './dateUtils';
 import type {
   ApiKeyRow,
   Category,
@@ -1217,14 +1218,19 @@ function getActiveMember(state: DemoState): Member {
   return state.members.find((m) => m.id === state.activeMemberId) || state.members[0];
 }
 
-function computeHabitStats(tasks: Task[], instances: TaskInstance[], todayStr: string): HabitStat[] {
+function computeHabitStats(
+  tasks: Task[],
+  instances: TaskInstance[],
+  todayStr: string,
+  timezone?: string,
+): HabitStat[] {
   const habits = tasks.filter((t) => Boolean(t.isHabit) && t.active !== false);
   const completedByTask = new Map<string, Set<string>>();
   const todayInstByTask = new Map<string, string>();
 
   for (const inst of instances) {
     if (inst.status !== 'completed' || !inst.taskId) continue;
-    const compDate = inst.completedAt ? String(inst.completedAt).slice(0, 10) : inst.dueDate;
+    const compDate = getCompletedDateStr(inst, timezone);
     const dateKey = inst.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(inst.dueDate) ? inst.dueDate : compDate;
     if (!dateKey) continue;
     if (!completedByTask.has(inst.taskId)) completedByTask.set(inst.taskId, new Set());
@@ -1396,7 +1402,12 @@ function computeLoads(members: Member[], instances: TaskInstance[], todayStr: st
   });
 }
 
-function buildSimulatedWeather(todayStr: string, tasks: Task[], instances: TaskInstance[]) {
+function buildSimulatedWeather(
+  todayStr: string,
+  tasks: Task[],
+  instances: TaskInstance[],
+  timezone?: string,
+) {
   const days: WeatherDay[] = Array.from({ length: 10 }, (_, i) => {
     const isRain = i === 2;
     const isFreeze = i === 6;
@@ -1419,7 +1430,10 @@ function buildSimulatedWeather(todayStr: string, tasks: Task[], instances: TaskI
     const openInst = instances.find((i) => i.taskId === t.id && OPEN_STATUSES.has(i.status));
     if (t.weatherTrigger === 'rain_soon') {
       const recentlyDone = instances.some(
-        (i) => i.taskId === t.id && i.status === 'completed' && String(i.completedAt || '').startsWith(todayStr),
+        (i) =>
+          i.taskId === t.id &&
+          i.status === 'completed' &&
+          getDateStrInTimezone(i.completedAt, timezone) === todayStr,
       );
       if (!recentlyDone) {
         alerts.push({
@@ -1437,7 +1451,10 @@ function buildSimulatedWeather(todayStr: string, tasks: Task[], instances: TaskI
       }
     } else if (t.weatherTrigger === 'freeze_soon') {
       const recentlyDone = instances.some(
-        (i) => i.taskId === t.id && i.status === 'completed' && String(i.completedAt || '').startsWith(todayStr),
+        (i) =>
+          i.taskId === t.id &&
+          i.status === 'completed' &&
+          getDateStrInTimezone(i.completedAt, timezone) === todayStr,
       );
       if (!recentlyDone) {
         alerts.push({
@@ -1569,13 +1586,13 @@ export const demoApi = {
       projects: visProjs,
       tasks: visTasks,
       instances: visInsts,
-      habitStats: computeHabitStats(visTasks, visInsts, todayStr),
+      habitStats: computeHabitStats(visTasks, visInsts, todayStr, state.household.timezone),
       undo: getUndoSummary(state),
       loads: computeLoads(state.members, visInsts, todayStr),
       invites: state.invites,
       apiKeys: state.apiKeys,
       notifications: state.notifications,
-      weather: buildSimulatedWeather(todayStr, visTasks, visInsts),
+      weather: buildSimulatedWeather(todayStr, visTasks, visInsts, state.household.timezone),
       storage: { shared: sharedStorage, personal: personalStorage },
       reminderChannels: { emailConfigured: false, ntfyConfigured: false, webhookConfigured: false },
     };
@@ -2110,7 +2127,10 @@ export const demoApi = {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) throw new Error('Task not found');
     const already = state.instances.find(
-      (i) => i.taskId === taskId && i.status === 'completed' && String(i.completedAt || '').startsWith(today),
+      (i) =>
+        i.taskId === taskId &&
+        i.status === 'completed' &&
+        (i.dueDate === today || getDateStrInTimezone(i.completedAt, state.household.timezone) === today),
     );
     if (already) return { instance: already, nextInstance: null };
     const existingOpen = state.instances.find(
