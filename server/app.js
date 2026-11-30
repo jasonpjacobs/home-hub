@@ -299,8 +299,10 @@ export function createApiHandler(db = new SheetDatabase()) {
   }
 
   async function captureDataSnapshot(member, hhId, includePrivate) {
-    const shared = await db.getAll();
-    const priv = includePrivate ? await db.getPrivate(member) : null;
+    const [shared, priv] = await Promise.all([
+      db.getAll(),
+      includePrivate ? db.getPrivate(member) : Promise.resolve(null),
+    ]);
     return {
       shared: sliceDataTabs(shared, hhId),
       priv: includePrivate ? sliceDataTabs(priv, null) : null,
@@ -396,7 +398,10 @@ export function createApiHandler(db = new SheetDatabase()) {
    */
   async function syncDynamicState({ member, household, includePrivate }) {
     const todayStr = getTodayStr(household.timezone);
-    const fed = await db.getFederated(member, { includePrivate });
+    const [fed, forecast] = await Promise.all([
+      db.getFederated(member, { includePrivate }),
+      getTenDayForecast(household, todayStr),
+    ]);
     const hhMembers = fed.shared.Members.filter((m) => m.householdId === household.id);
 
     // 1. Reconcile overdue policies (auto_skip / roll_forward)
@@ -410,8 +415,9 @@ export function createApiHandler(db = new SheetDatabase()) {
         );
       });
     }
+    let privChanged = false;
     if (includePrivate) {
-      const privChanged = reconcileOverdueInstances(fed.priv.TaskInstances || [], todayStr);
+      privChanged = reconcileOverdueInstances(fed.priv.TaskInstances || [], todayStr);
       if (privChanged) {
         await db.mutatePrivate(member, (p) => {
           reconcileOverdueInstances(p.TaskInstances || [], todayStr);
@@ -420,10 +426,10 @@ export function createApiHandler(db = new SheetDatabase()) {
     }
 
     // 2. Evaluate 10-day weather forecast (two-tier: 4-10d heads_up, 1-3d urgent)
-    const forecast = await getTenDayForecast(household, todayStr);
-    const refreshedFed = sharedChanged
-      ? await db.getFederated(member, { includePrivate })
-      : fed;
+    const refreshedFed =
+      sharedChanged || privChanged
+        ? await db.getFederated(member, { includePrivate })
+        : fed;
 
     const weatherAlerts = evaluateWeatherAlerts(
       forecast.days,
@@ -541,7 +547,7 @@ export function createApiHandler(db = new SheetDatabase()) {
       : isHabit
         ? 'anytime'
         : '';
-    const fed = await db.getFederated(member, { includePrivate: true });
+    const fed = await db.getFederated(member, { includePrivate: visibility === 'private' });
     const hhMembers = fed.shared.Members.filter((m) => m.householdId === household.id);
     const now = new Date().toISOString();
 
@@ -940,7 +946,7 @@ export function createApiHandler(db = new SheetDatabase()) {
     return { task, instance };
   }
 
-  return async function handleApi(req, res) {
+  async function executeApi(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
@@ -2728,7 +2734,7 @@ export function createApiHandler(db = new SheetDatabase()) {
         const todayStr = getTodayStr(household.timezone);
         const performedDate =
           body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : todayStr;
-        const fed = await db.getFederated(member, { includePrivate: true });
+        const fed = await db.getFederated(member, { includePrivate: visibility === 'private' });
         const catPathMap = buildCategoryPathMap(fed.categories);
         const categoryId = String(body.categoryId || '');
         const categoryPath = categoryId
@@ -3226,5 +3232,12 @@ export function createApiHandler(db = new SheetDatabase()) {
       }
       return sendJson(res, status, { error: err.message || 'Internal server error' });
     }
+  }
+
+  return async function handleApi(req, res) {
+    if (typeof db.runWithRequestCache === 'function') {
+      return db.runWithRequestCache(() => executeApi(req, res));
+    }
+    return executeApi(req, res);
   };
 }

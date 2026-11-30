@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -118,10 +119,18 @@ export class SheetDatabase {
     this.writeQueue = Promise.resolve();
     this.pgPool = null;
     this.pgInitialized = false;
+    this.pgInitPromise = null;
+    this.requestStorage = new AsyncLocalStorage();
+    this.sharedVersion = 0;
+    this.privateVersions = new Map();
 
     // Per-member Personal Sheet caches & write queues for federated multi-sheet privacy
     this.privateCaches = new Map();
     this.privateQueues = new Map();
+  }
+
+  runWithRequestCache(fn) {
+    return this.requestStorage.run({ shared: null, priv: new Map() }, fn);
   }
 
   getMode() {
@@ -191,6 +200,10 @@ export class SheetDatabase {
   async getAll({ forceRefresh = false } = {}) {
     const mode = this.getMode();
     const now = Date.now();
+    const reqCtx = this.requestStorage.getStore();
+    if (!forceRefresh && reqCtx?.shared && reqCtx.shared.version === this.sharedVersion) {
+      return structuredClone(reqCtx.shared.data);
+    }
     if (
       !forceRefresh &&
       mode !== 'postgres' &&
@@ -201,6 +214,7 @@ export class SheetDatabase {
     }
 
     try {
+      const readVersion = this.sharedVersion;
       let data;
       if (mode === 'postgres') {
         data = await this.#readSharedFromPostgres();
@@ -219,6 +233,9 @@ export class SheetDatabase {
       this.cacheTimestamp = Date.now();
       this.lastSyncAt = new Date().toISOString();
       this.lastError = null;
+      if (reqCtx && readVersion === this.sharedVersion) {
+        reqCtx.shared = { version: this.sharedVersion, data: structuredClone(data) };
+      }
       return structuredClone(data);
     } catch (err) {
       this.lastError = err.message;
@@ -227,8 +244,10 @@ export class SheetDatabase {
   }
 
   async mutate(mutatorFn) {
+    const reqCtx = this.requestStorage.getStore();
     const task = this.writeQueue.then(async () => {
       const data = await this.getAll({ forceRefresh: false });
+      const beforeData = structuredClone(data);
       const beforeSnapshots = {};
       for (const tab of TAB_NAMES) {
         beforeSnapshots[tab] = JSON.stringify(data[tab]);
@@ -241,13 +260,17 @@ export class SheetDatabase {
       );
 
       if (changedTabs.length > 0) {
-        await this.#writeSharedTabs(data, changedTabs);
+        await this.#writeSharedTabs(data, changedTabs, beforeData);
       }
 
+      this.sharedVersion += 1;
       this.cache = structuredClone(data);
       this.cacheTimestamp = Date.now();
       this.lastSyncAt = new Date().toISOString();
       this.lastError = null;
+      if (reqCtx) {
+        reqCtx.shared = { version: this.sharedVersion, data: structuredClone(data) };
+      }
       return result;
     });
 
@@ -265,6 +288,12 @@ export class SheetDatabase {
 
   async getPrivate(member, { forceRefresh = false } = {}) {
     if (!member) return { Categories: [], Projects: [], Tasks: [], TaskInstances: [] };
+    const reqCtx = this.requestStorage.getStore();
+    const currentPrivVer = this.privateVersions.get(member.id) || 0;
+    const reqPrivEntry = reqCtx?.priv?.get(member.id);
+    if (!forceRefresh && reqPrivEntry && reqPrivEntry.version === currentPrivVer) {
+      return structuredClone(reqPrivEntry.data);
+    }
     const cached = this.privateCaches.get(member.id);
     if (
       !forceRefresh &&
@@ -276,6 +305,7 @@ export class SheetDatabase {
     }
 
     try {
+      const readVersion = currentPrivVer;
       let data;
       if (member.privateSheetUrl) {
         data = await readAppsScriptUrl(
@@ -294,6 +324,9 @@ export class SheetDatabase {
         lastSyncAt: new Date().toISOString(),
         lastError: null,
       });
+      if (reqCtx && readVersion === (this.privateVersions.get(member.id) || 0)) {
+        reqCtx.priv.set(member.id, { version: readVersion, data: structuredClone(data) });
+      }
       return structuredClone(data);
     } catch (err) {
       this.privateCaches.set(member.id, {
@@ -310,9 +343,11 @@ export class SheetDatabase {
   }
 
   async mutatePrivate(member, mutatorFn) {
+    const reqCtx = this.requestStorage.getStore();
     const prev = this.privateQueues.get(member.id) || Promise.resolve();
     const task = prev.then(async () => {
       const data = await this.getPrivate(member, { forceRefresh: false });
+      const beforeData = structuredClone(data);
       const before = {};
       for (const tab of PRIVATE_TAB_NAMES) {
         before[tab] = JSON.stringify(data[tab]);
@@ -333,18 +368,23 @@ export class SheetDatabase {
             changedTabs,
           );
         } else if (this.getMode() === 'postgres') {
-          await this.#writeToPostgres(`private:${member.id}`, data, changedTabs);
+          await this.#writeToPostgres(`private:${member.id}`, data, changedTabs, beforeData);
         } else {
           await this.#writeLocalPrivate(member.id, data);
         }
       }
 
+      const nextPrivVer = (this.privateVersions.get(member.id) || 0) + 1;
+      this.privateVersions.set(member.id, nextPrivVer);
       this.privateCaches.set(member.id, {
         data: structuredClone(data),
         timestamp: Date.now(),
         lastSyncAt: new Date().toISOString(),
         lastError: null,
       });
+      if (reqCtx) {
+        reqCtx.priv.set(member.id, { version: nextPrivVer, data: structuredClone(data) });
+      }
       return result;
     });
 
@@ -636,10 +676,10 @@ export class SheetDatabase {
     }
   }
 
-  async #writeSharedTabs(data, changedTabs) {
+  async #writeSharedTabs(data, changedTabs, beforeData = null) {
     const mode = this.getMode();
     if (mode === 'postgres') {
-      await this.#writeToPostgres('shared', data, changedTabs);
+      await this.#writeToPostgres('shared', data, changedTabs, beforeData);
     } else if (mode === 'apps_script') {
       await writeAppsScriptUrl(
         this.env.GOOGLE_APPS_SCRIPT_URL,
@@ -667,23 +707,35 @@ export class SheetDatabase {
         /sslmode=disable/i.test(connStr);
       this.pgPool = new Pool({
         connectionString: connStr,
+        max: 5,
+        idleTimeoutMillis: 30_000,
         ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }),
       });
     }
     if (!this.pgInitialized) {
-      await this.pgPool.query(`
-        CREATE TABLE IF NOT EXISTS home_hub_records (
-          scope TEXT NOT NULL,
-          tab_name TEXT NOT NULL,
-          record_id TEXT NOT NULL,
-          household_id TEXT NOT NULL DEFAULT '',
-          data JSONB NOT NULL,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          PRIMARY KEY (scope, tab_name, record_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_home_hub_scope_tab ON home_hub_records (scope, tab_name);
-      `);
-      this.pgInitialized = true;
+      if (!this.pgInitPromise) {
+        this.pgInitPromise = this.pgPool
+          .query(`
+            CREATE TABLE IF NOT EXISTS home_hub_records (
+              scope TEXT NOT NULL,
+              tab_name TEXT NOT NULL,
+              record_id TEXT NOT NULL,
+              household_id TEXT NOT NULL DEFAULT '',
+              data JSONB NOT NULL,
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              PRIMARY KEY (scope, tab_name, record_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_home_hub_scope_tab ON home_hub_records (scope, tab_name);
+          `)
+          .then(() => {
+            this.pgInitialized = true;
+          })
+          .catch((err) => {
+            this.pgInitPromise = null;
+            throw err;
+          });
+      }
+      await this.pgInitPromise;
     }
     return this.pgPool;
   }
@@ -726,29 +778,91 @@ export class SheetDatabase {
     return data;
   }
 
-  async #writeToPostgres(scope, data, changedTabs) {
+  async #writeToPostgres(scope, data, changedTabs, beforeData = null) {
     const pool = await this.#getPgPool();
+    const deletesByTab = [];
+    const upScopes = [];
+    const upTabs = [];
+    const upIds = [];
+    const upHhIds = [];
+    const upDatas = [];
+
+    for (const tab of changedTabs) {
+      const afterRows = data[tab] || [];
+      if (beforeData) {
+        const beforeRows = beforeData[tab] || [];
+        const beforeMap = new Map();
+        for (let idx = 0; idx < beforeRows.length; idx++) {
+          const item = beforeRows[idx];
+          const rid = String(item.id || item.code || `row_${idx}`);
+          beforeMap.set(rid, JSON.stringify(item));
+        }
+        const afterIds = new Set();
+        for (let idx = 0; idx < afterRows.length; idx++) {
+          const item = afterRows[idx];
+          const rid = String(item.id || item.code || `row_${idx}`);
+          afterIds.add(rid);
+          const serialized = JSON.stringify(item);
+          if (beforeMap.get(rid) !== serialized) {
+            upScopes.push(scope);
+            upTabs.push(tab);
+            upIds.push(rid);
+            upHhIds.push(String(item.householdId || ''));
+            upDatas.push(serialized);
+          }
+        }
+        const removed = [];
+        for (const rid of beforeMap.keys()) {
+          if (!afterIds.has(rid)) removed.push(rid);
+        }
+        if (removed.length > 0) deletesByTab.push({ tab, ids: removed });
+      } else {
+        deletesByTab.push({ tab, ids: null });
+        for (let idx = 0; idx < afterRows.length; idx++) {
+          const item = afterRows[idx];
+          upScopes.push(scope);
+          upTabs.push(tab);
+          upIds.push(String(item.id || item.code || `row_${idx}`));
+          upHhIds.push(String(item.householdId || ''));
+          upDatas.push(JSON.stringify(item));
+        }
+      }
+    }
+
+    if (deletesByTab.length === 0 && upIds.length === 0) return;
+
+    const batchUpsertSql = `
+      INSERT INTO home_hub_records (scope, tab_name, record_id, household_id, data, updated_at)
+      SELECT s, t, r, h, d::jsonb, NOW()
+      FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS v(s, t, r, h, d)
+      ON CONFLICT (scope, tab_name, record_id)
+      DO UPDATE SET data = EXCLUDED.data, household_id = EXCLUDED.household_id, updated_at = NOW()
+    `;
+
+    // Fast path: pure insert/update with zero deletes -> single network round trip!
+    if (deletesByTab.length === 0) {
+      await pool.query(batchUpsertSql, [upScopes, upTabs, upIds, upHhIds, upDatas]);
+      return;
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const tab of changedTabs) {
-        await client.query('DELETE FROM home_hub_records WHERE scope = $1 AND tab_name = $2', [
-          scope,
-          tab,
-        ]);
-        const rows = data[tab] || [];
-        for (let idx = 0; idx < rows.length; idx++) {
-          const item = rows[idx];
-          const recordId = String(item.id || item.code || `row_${idx}`);
-          const householdId = String(item.householdId || '');
+      for (const del of deletesByTab) {
+        if (del.ids === null) {
           await client.query(
-            `INSERT INTO home_hub_records (scope, tab_name, record_id, household_id, data, updated_at)
-             VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-             ON CONFLICT (scope, tab_name, record_id)
-             DO UPDATE SET data = EXCLUDED.data, household_id = EXCLUDED.household_id, updated_at = NOW()`,
-            [scope, tab, recordId, householdId, JSON.stringify(item)],
+            'DELETE FROM home_hub_records WHERE scope = $1 AND tab_name = $2',
+            [scope, del.tab],
+          );
+        } else {
+          await client.query(
+            'DELETE FROM home_hub_records WHERE scope = $1 AND tab_name = $2 AND record_id = ANY($3::text[])',
+            [scope, del.tab, del.ids],
           );
         }
+      }
+      if (upIds.length > 0) {
+        await client.query(batchUpsertSql, [upScopes, upTabs, upIds, upHhIds, upDatas]);
       }
       await client.query('COMMIT');
     } catch (err) {

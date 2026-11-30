@@ -149,7 +149,7 @@ export async function getTenDayForecast(household, todayStr) {
     url.searchParams.set('timezone', household.timezone || 'auto');
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const timer = setTimeout(() => controller.abort(), 2500);
     const res = await fetch(url.toString(), { signal: controller.signal });
     clearTimeout(timer);
 
